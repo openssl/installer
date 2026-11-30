@@ -103,7 +103,7 @@ def installed_artifact(installer: InstallerInfo) -> Iterator[None]:
     binary the product can ship — then uninstall at session end. Used by tests
     that walk the install dir.
 
-    The FIPS module type follows the flavor: VS lays down the validated 3.1.2
+    The FIPS module type follows the flavor: VS lays down the validated
     module, hybrid the current one. The validated module ships in the hybrid
     installer too but isn't installed on the supported path; it's the same
     VC-WIN64A binary the VS run already signature-checks, so nothing is lost."""

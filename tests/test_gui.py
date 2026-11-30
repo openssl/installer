@@ -305,7 +305,7 @@ def test_fips_requires_app(wizard: Wizard) -> None:
 
 @pytest.mark.skipif(os.getenv("CI") == "true", reason="GUI tests require interactive session")
 def test_fips_module_type_selector_matches_flavor(wizard: Wizard, installer: InstallerInfo) -> None:
-    """The FIPS module-type selector (validated 3.1.2 vs current) is offered
+    """The FIPS module-type selector (validated vs current) is offered
     only by the VS installers. Hybrid installers hide it and silently force the
     'current' module (commit 63b0a77): the validated module is VC-WIN64A and
     would drag the VC++ runtime into an otherwise-HybridCRT install.
@@ -321,7 +321,7 @@ def test_fips_module_type_selector_matches_flavor(wizard: Wizard, installer: Ins
     dlg = _click_and_advance(dlg, app)  # components → additional options
     assert _current_static(dlg) == "Options to install"
 
-    # The "Validated module (3.1.2)" radio button; present+visible only on VS.
+    # The "Validated module (<version>)" radio button; present+visible only on VS.
     validated = dlg.child_window(title_re="(?i).*validated.*")
     shown = validated.exists(timeout=5) and validated.is_visible()
     if installer.flavor == "hybrid":
@@ -339,8 +339,8 @@ def test_full_ui_install(wizard: Wizard, installer: InstallerInfo, install_dir: 
 
     The FIPS module type follows what each flavor offers in the UI: the hybrid
     installer has only the checkbox (module forced to the current version — the
-    validated 3.1.2 option is hidden, commit 63b0a77), while the VS installer
-    also shows the validated/current radio, where we pick the validated 3.1.2
+    validated option is hidden, commit 63b0a77), while the VS installer
+    also shows the validated/current radio, where we pick the validated
     module.
 
     Completion is detected by polling the registry (openssl_product_installed),
@@ -365,7 +365,7 @@ def test_full_ui_install(wizard: Wizard, installer: InstallerInfo, install_dir: 
 
         if installer.flavor == "vs":
             # VS shows the module-type radio (enabled once FIPS is checked);
-            # select the validated 3.1.2 module.
+            # select the validated module.
             time.sleep(0.5)  # let the radio group enable after checking FIPS
             dlg.child_window(title_re="(?i).*validated.*").click()
             expected_fips = config["fips"]["validated_versions"]

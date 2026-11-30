@@ -787,7 +787,7 @@
   <COMPONENT cid="caphyon.advinst.msicomp.MsiRadioButtonComponent">
     <ROW Property="AI_UPGRADE" Order="1" Value="Yes" X="0" Y="0" Width="250" Height="15" Text="[AI_Upgrade_Question_Yes]" TextStyle="[ManufacturerFont]" TextLocId="-" MsiKey="AI_UPGRADE#1"/>
     <ROW Property="AI_UPGRADE" Order="2" Value="No" X="0" Y="18" Width="250" Height="15" Text="[AI_Upgrade_Question_No]" TextStyle="[ManufacturerFont]" TextLocId="-" MsiKey="AI_UPGRADE#2"/>
-    <ROW Property="INSTALL_FIPS_TYPE" Order="1" Value="validated" X="0" Y="0" Width="210" Height="23" Text="Validated module (3.1.2)"/>
+    <ROW Property="INSTALL_FIPS_TYPE" Order="1" Value="validated" X="0" Y="0" Width="210" Height="23" Text="Validated module (3.5.9)"/>
     <ROW Property="INSTALL_FIPS_TYPE" Order="2" Value="current" X="0" Y="18" Width="210" Height="23" Text="Current version ([ProductVersion])"/>
   </COMPONENT>
   <COMPONENT cid="caphyon.advinst.msicomp.MsiRegLocatorComponent">

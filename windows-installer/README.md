@@ -42,6 +42,7 @@ For HybridCRT flavour to work on older versions than Windows 10, the Universal C
 * **FIPS provider**
   * Optionally installs the FIPS provider.
     You can choose either the FIPS-validated OpenSSL FIPS provider version or the provider that comes with the current library version.
+    The FIPS-validated version is 3.5.9 ([FIPS 140-3 certificate #5586](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586)).
     The FIPS provider cannot be installed without the application (`openssl.exe`), as the application is required to generate the `fipsmodule.cnf` file.
 
     For the Hybrid CRT variant, only the FIPS provider of the current OpenSSL library version is available (there is no FIPS-validated version).

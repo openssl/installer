@@ -534,7 +534,7 @@ def repair(info: InstallerInfo) -> None:
 
 def supported_fips_type(info: InstallerInfo) -> str:
     """The FIPS module type a flavor offers: VS installers default to the
-    validated 3.1.2 module; hybrid installers only offer the current-version
+    validated module; hybrid installers only offer the current-version
     module (commit 63b0a77 disabled the validated option there, because the
     validated module is VC-WIN64A and would drag the VC++ runtime into an
     otherwise-HybridCRT install)."""

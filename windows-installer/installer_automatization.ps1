@@ -5,7 +5,7 @@ if (-not $opensslInstallVersionBranch) {
 	$versionBranch = $opensslInstallVersionBranch
 }
 if (-not $opensslInstallFipsVersionBranch) {
-	$fipsVersionBranch = "openssl-3.1.2"
+	$fipsVersionBranch = "openssl-3.5.9"
 } else {
 	$fipsVersionBranch = $opensslInstallFipsVersionBranch
 }
@@ -33,12 +33,6 @@ function Build-Openssl {
 	)
 	git clone --depth 1 -b $branch $gitUrl $dir
 	pushd $dir
-	# 3.1.2 does not build on windows without this patch
-	# TODO patches do not apply probably because of win style new line
-	if ($branch -eq "openssl-3.1.2") {
-		git apply "$PSScriptRoot\0001-win-Fix-warning-build-issue.patch"
-		git apply "$PSScriptRoot\0002-windows-makefile-libdir-absolute.patch"
-	}
 	cmd /c '"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" && perl .\Configure enable-fips $extra_config_options VC-WIN64A'
 	cmd /c '"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" && nmake'
 	if ($branch -ne $fipsVersionBranch) {

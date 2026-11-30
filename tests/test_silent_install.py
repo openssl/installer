@@ -25,12 +25,12 @@ from conftest import VCRUNTIME_DLLS
 from conftest import VS_BUILD_NAMES
 
 
-# The validated FIPS module (3.1.2) is only offered by the VS installers.
+# The validated FIPS module is only offered by the VS installers.
 # Commit 63b0a77 removed the option from the hybrid installers' UI because the
 # validated module is VC-WIN64A (it would pull the VC++ runtime into an
 # otherwise-HybridCRT install, deviating from the module's Security Policy).
 _HYBRID_VALIDATED_SKIP = (
-    "validated 3.1.2 FIPS module is not offered in hybrid installers "
+    "validated FIPS module is not offered in hybrid installers "
     "(commit 63b0a77 hides the UI option); see test_fips_validated_option_disabled_in_hybrid"
 )
 

@@ -48,10 +48,10 @@ permissions:
   contents: read
 
 env:
-  # The NIST-validated FIPS module is built once per architecture from this ref
-  # and shared by every installer flavor of that architecture via the `fips`
-  # job's artifact.
-  FIPS_REF: openssl-3.1.2
+  # The NIST-validated FIPS module (FIPS 140-3 certificate #5586) is built once
+  # per architecture from this ref and shared by every installer flavor of that
+  # architecture via the `fips` job's artifact.
+  FIPS_REF: openssl-3.5.9
 
 # Visual Studio Enterprise and Perl are preinstalled on the hosted Windows
 # runners, but the VS version and path differ between images (VS 2026 under
@@ -116,18 +116,6 @@ jobs:
           path: openssl-fips
           persist-credentials: false
 
-      - name: Apply Windows build patches to FIPS source
-        if: steps.fips_cache.outputs.cache-hit != 'true' && env.FIPS_REF == 'openssl-3.1.2'
-        shell: pwsh
-        working-directory: openssl-fips
-        run: |
-          git apply --verbose "$env:GITHUB_WORKSPACE\windows-installer\0001-win-Fix-warning-build-issue.patch"
-          if ($LASTEXITCODE -ne 0) { throw "patch 0001 failed" }
-          git apply --verbose "$env:GITHUB_WORKSPACE\windows-installer\0002-windows-makefile-libdir-absolute.patch"
-          if ($LASTEXITCODE -ne 0) { throw "patch 0002 failed" }
-          git apply --verbose "$env:GITHUB_WORKSPACE\windows-installer\0001-3.1-Windows-Use-Z7-compiler-flag-to-enable-parallel-.patch"
-          if ($LASTEXITCODE -ne 0) { throw "jom patch failed" }
-
       - name: Locate Visual Studio
         if: steps.fips_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -156,17 +144,9 @@ jobs:
           Start-Process -FilePath ".\$installer" -ArgumentList '/S' -Wait
           "C:\Program Files\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
 
-      - name: install jom
-        if: steps.fips_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          mkdir C:\jom
-          Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/jom-1.1.7.exe" -OutFile C:\jom\jom.exe
-          $expected = (Get-Content "$env:GITHUB_WORKSPACE\.github\ci-deps.json" -Raw | ConvertFrom-Json).'jom-1.1.7.exe'
-          $actual = (Get-FileHash C:\jom\jom.exe -Algorithm SHA256).Hash
-          if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
-          "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
-
+      # Built unpatched with nmake, as the release pipeline does. jom is not
+      # safe here: 3.5 still compiles with /Zi into shared .pdb files, and the
+      # result is cached per FIPS_REF, so the serial build runs once.
       - name: Build FIPS module (${{ matrix.target }})
         if: steps.fips_cache.outputs.cache-hit != 'true'
         shell: cmd
@@ -174,7 +154,7 @@ jobs:
         run: |
           call "%VCVARS%"
           perl Configure ${{ matrix.target }} enable-fips no-makedepend
-          jom /j4 /S
+          nmake /S
 
       - name: Save FIPS build cache
         if: steps.fips_cache.outputs.cache-hit != 'true' && inputs.pr == ''

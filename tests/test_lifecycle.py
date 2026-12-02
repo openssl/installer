@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 import winreg
 from pathlib import Path
 
@@ -220,12 +221,13 @@ def _vc_redist_pattern(arch: str) -> re.Pattern[str]:
     return re.compile(r"visual c\+\+ 20(15|17|19|22).*" + re.escape(arch), re.IGNORECASE)
 
 
-def _find_vc_redist_products(arch: str) -> list[tuple[str, str]]:
-    """Return [(product_code, display_name)] for installed VC++ 2015-2022
-    redistributables of the given architecture — the family our MSI's prereq
-    targets."""
+def _find_vc_redist_products(arch: str) -> list[tuple[str, str, str | None]]:
+    """Return [(key, display_name, quiet_uninstall)] for installed VC++
+    2015-2022 redistributables of the given architecture — the family our
+    MSI's prereq targets. quiet_uninstall is set for the VC_redist.<arch>.exe
+    bundle (its QuietUninstallString) and None for the MSIs it installed."""
     pattern = _vc_redist_pattern(arch)
-    results: list[tuple[str, str]] = []
+    results: list[tuple[str, str, str | None]] = []
     for hive_path in (
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         r"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -250,7 +252,11 @@ def _find_vc_redist_products(arch: str) -> list[tuple[str, str]]:
                     except FileNotFoundError:
                         continue
                     if pattern.search(display_name):
-                        results.append((subkey_name, display_name))
+                        try:
+                            quiet_uninstall = winreg.QueryValueEx(subkey, "QuietUninstallString")[0]
+                        except FileNotFoundError:
+                            quiet_uninstall = None
+                        results.append((subkey_name, display_name, quiet_uninstall))
     return results
 
 
@@ -276,15 +282,26 @@ def test_msi_installs_vc_runtime_when_missing(installer: InstallerInfo) -> None:
     if not found:
         pytest.skip(f"no VC++ 2015-2022 {installer.arch} redistributable present to remove; cannot verify install")
 
-    for product_code, display_name in found:
-        print(f"removing {display_name} ({product_code})", flush=True)
+    # The runtime MSIs belong to the VC_redist.<arch>.exe bundle and refuse
+    # msiexec /x while it depends on them, so remove the bundle with its own
+    # uninstaller first, then whatever MSIs are left.
+    for key, display_name, quiet_uninstall in found:
+        if quiet_uninstall:
+            print(f"removing {display_name} ({quiet_uninstall})", flush=True)
+            result = subprocess.run(f"{quiet_uninstall} /norestart", check=False, capture_output=True, text=True)
+            if result.returncode not in (0, 3010):  # 3010 = success, reboot required
+                raise AssertionError(f"failed to uninstall {display_name}: exit {result.returncode}")
+    for key, display_name, quiet_uninstall in _find_vc_redist_products(installer.arch):
+        if quiet_uninstall:
+            raise AssertionError(f"{display_name} is still registered after its uninstaller ran")
+        print(f"removing {display_name} ({key})", flush=True)
         result = subprocess.run(
-            ["msiexec", "/x", product_code, "/qn", "/norestart"],
+            ["msiexec", "/x", key, "/qn", "/norestart"],
             check=False,
             capture_output=True,
             text=True,
         )
-        if result.returncode not in (0, 1605):  # 1605 = product not installed (already gone)
+        if result.returncode not in (0, 1605, 3010):  # 1605 = product not installed (already gone)
             raise AssertionError(f"failed to uninstall {display_name}: exit {result.returncode}\n" f"stderr: {result.stderr}")
 
     # Confirm the runtime is genuinely absent (or below the minimum) before
@@ -301,4 +318,9 @@ def test_msi_installs_vc_runtime_when_missing(installer: InstallerInfo) -> None:
     # Install our MSI. The PreReqComponent should install the bundled VC++ redist.
     install(installer)
 
+    # The .exe bootstrapper installs it before the MSI; a silent .msi hands it
+    # to Advanced Installer's chainer, which runs after msiexec returns.
+    deadline = time.monotonic() + 180
+    while _read_vc_runtime_version(installer.arch) is None and time.monotonic() < deadline:
+        time.sleep(5)
     _assert_vc_runtime_meets_minimum(installer.arch)

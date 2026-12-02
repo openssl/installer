@@ -1,4 +1,4 @@
-# Lifecycle tests: PATH env, repair, reinstall, upgrade (TODO).
+# Lifecycle tests: PATH env, repair, reinstall, upgrade.
 from __future__ import annotations
 
 import re
@@ -7,7 +7,11 @@ import winreg
 from pathlib import Path
 
 import pytest
+from conftest import check_openssl_version
+from conftest import file_version
 from conftest import install
+from conftest import install_root
+from conftest import installed_openssl_products
 from conftest import InstallerInfo
 from conftest import repair
 from conftest import uninstall
@@ -82,13 +86,51 @@ def test_reinstall_over_existing(installer: InstallerInfo, install_dir: Path) ->
     assert exe.exists()
 
 
-@pytest.mark.skip(reason="upgrade fixtures TODO — needs a prior MSI version available in CI")
-def test_upgrade_from_previous_version(installer: InstallerInfo) -> None:
-    """Install a prior version, then run this MSI as an upgrade.
+def _openssl_binaries(install_dir: Path) -> list[Path]:
+    """openssl.exe, libcrypto/libssl and the provider modules, except the
+    validated FIPS module, which carries its own version."""
+    return sorted(
+        p
+        for p in install_dir.rglob("*")
+        if p.suffix.lower() in (".exe", ".dll")
+        and "validated" not in p.parts
+        and (p.name.lower().startswith(("openssl", "libcrypto", "libssl")) or p.parent.name == "ossl-modules")
+    )
 
-    Pending: decide how prior-version MSIs are sourced (GitHub Release of the
-    installer repo? separate fixtures repo?) and wire them into the workflow.
-    """
+
+@pytest.mark.upgrade
+@pytest.mark.usefixtures("clean_install")
+def test_upgrade_from_previous_version(
+    installer: InstallerInfo, previous_installer: InstallerInfo, install_dir: Path, config: dict
+) -> None:
+    """Install the previous release, then this installer over it. The Upgrade
+    table must remove the old product: one product is left, at the new
+    version, with every OpenSSL binary replaced."""
+    install(previous_installer)
+    before = installed_openssl_products()
+    assert [p.version for p in before] == [
+        previous_installer.version
+    ], f"after installing {previous_installer.path.name}: {before}"
+
+    install(installer)
+    after = installed_openssl_products()
+    assert len(after) == 1, f"expected one product after the upgrade, found {after}"
+    assert after[0].version == installer.version, f"installed product is at {after[0].version}"
+    assert after[0].code != before[0].code, f"the upgrade kept the old ProductCode {before[0].code}"
+
+    check_openssl_version(install_dir, installer.version)
+    binaries = _openssl_binaries(install_dir)
+    assert binaries, f"no OpenSSL binaries under {install_dir}"
+    stale = {str(p): file_version(p) for p in binaries if file_version(p) != f"{installer.version}.0"}
+    assert not stale, f"binaries not at {installer.version} after the upgrade: {stale}"
+
+    old_dir = install_root(config, previous_installer) / f"openssl-{previous_installer.short}"
+    if old_dir != install_dir:
+        left = _openssl_binaries(old_dir)
+        assert not left, f"the upgrade left {previous_installer.version} binaries behind: {left}"
+
+    uninstall(installer)
+    assert not installed_openssl_products(), "a product is still registered after uninstall"
 
 
 # Minimum VC++ runtime version the .aip's PreReqSearch enforces. If the

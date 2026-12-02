@@ -30,7 +30,7 @@ markers = [
     "signed: requires a signed installer artifact",
     "fips: exercises FIPS provider behavior",
     "gui: requires an interactive desktop session",
-    "upgrade: requires multiple MSI versions (TODO)",
+    "upgrade: installs the previous published release first (downloaded from GitHub unless --previous-installer)",
     "destructive: temporarily removes system dependencies (e.g., VC++ runtime)",
 ]
 addopts = "-m 'not signed and not destructive'"

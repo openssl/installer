@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlparse
 from urllib.parse import urlunparse
 
@@ -56,6 +57,16 @@ def pytest_addoption(parser):
             "(.exe bootstrapper, or .msi for legacy artifacts). "
             "URLs are downloaded to a cross-session ETag-cached temp dir. "
             "Basic-auth credentials may be embedded as https://user:token@host/..."
+        ),
+    )
+    parser.addoption(
+        "--previous-installer",
+        action="store",
+        default=None,
+        help=(
+            "Path or URL of an older installer of the same architecture, flavor "
+            "and type for the upgrade test. Defaults to the newest published "
+            "openssl/installer release older than --installer."
         ),
     )
 
@@ -310,19 +321,16 @@ def install_root(config: dict, info: InstallerInfo) -> Path:
     return Path(config["paths"][key])
 
 
-@pytest.fixture(scope="session")
-def installer(request, tmp_path_factory) -> InstallerInfo:
-    arg = request.config.getoption("--installer")
-    if not arg:
-        pytest.exit("--installer <path-or-url-to-exe-or-msi> is required", returncode=2)
-
+def _installer_path(arg: str) -> Path:
     if _is_url(arg):
-        path = _download_installer(arg)
-    else:
-        path = Path(arg).resolve()
-        if not path.exists():
-            pytest.exit(f"Installer not found: {path}", returncode=2)
+        return _download_installer(arg)
+    path = Path(arg).resolve()
+    if not path.exists():
+        pytest.exit(f"Installer not found: {path}", returncode=2)
+    return path
 
+
+def _installer_info(path: Path, tmp_path_factory) -> InstallerInfo:
     if path.suffix.lower() not in (".exe", ".msi"):
         pytest.exit(f"Installer must be .exe or .msi, got: {path.name}", returncode=2)
     m = re.search(r"(\d+\.\d+\.\d+)\.(?:exe|msi)$", path.name, re.IGNORECASE)
@@ -359,6 +367,79 @@ def installer(request, tmp_path_factory) -> InstallerInfo:
 
 
 @pytest.fixture(scope="session")
+def installer(request, tmp_path_factory) -> InstallerInfo:
+    arg = request.config.getoption("--installer")
+    if not arg:
+        pytest.exit("--installer <path-or-url-to-exe-or-msi> is required", returncode=2)
+    return _installer_info(_installer_path(arg), tmp_path_factory)
+
+
+INSTALLER_RELEASES_API = "https://api.github.com/repos/openssl/installer/releases"
+
+# Release tags name what was published: publish/<openssl-version>-<installer revision>.
+_PUBLISH_TAG = re.compile(r"^publish/(\d+\.\d+\.\d+)-(\d+)$")
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in version.split("."))
+
+
+def artifact_name(info: InstallerInfo, version: str) -> str:
+    """The file name of `info`'s architecture, flavor and type at `version`."""
+    flavor = "VS" if info.flavor == "vs" else "hybridCRT"
+    return f"OpenSSL-{info.arch}-{flavor}-{version}{info.path.suffix.lower()}"
+
+
+def _previous_release_asset_url(info: InstallerInfo) -> str:
+    """URL of `info`'s counterpart in the newest published release older than
+    `info`: the highest OpenSSL version below it, and of that, the highest
+    installer revision. Skips the test when there is no such release or the
+    release has no matching artifact."""
+    headers = {"Accept": "application/vnd.github+json"}
+    # Unauthenticated API calls are limited to 60 an hour per IP, which hosted
+    # runners share; CI passes its token.
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    try:
+        resp = requests.get(INSTALLER_RELEASES_API, params={"per_page": 100}, headers=headers, timeout=60)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        pytest.fail(f"cannot list {INSTALLER_RELEASES_API} ({e}); pass --previous-installer or deselect with -m 'not upgrade'")
+
+    candidates = []
+    for release in resp.json():
+        m = _PUBLISH_TAG.match(release["tag_name"])
+        if release["draft"] or release["prerelease"] or not m:
+            continue
+        if _version_key(m[1]) < _version_key(info.version):
+            candidates.append(((_version_key(m[1]), int(m[2])), m[1], release))
+    if not candidates:
+        pytest.skip(f"no published installer release older than {info.version}")
+    _, version, release = max(candidates, key=lambda c: c[0])
+    name = artifact_name(info, version)
+    asset = next((a for a in release["assets"] if a["name"] == name), None)
+    if asset is None:
+        pytest.skip(f"release {release['tag_name']} has no {name}")
+    assert asset is not None  # pytest.skip above raises; this narrows for mypy
+    return asset["browser_download_url"]
+
+
+@pytest.fixture(scope="session")
+def previous_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
+    """An older installer of the same architecture, flavor and type, for the
+    upgrade test: --previous-installer, or the previous published release."""
+    arg = request.config.getoption("--previous-installer") or _previous_release_asset_url(installer)
+    previous = _installer_info(_installer_path(arg), tmp_path_factory)
+    if artifact_name(previous, installer.version) != installer.path.name:
+        pytest.exit(
+            f"--previous-installer {previous.path.name} is not the same kind of installer as {installer.path.name}", returncode=2
+        )
+    if _version_key(previous.version) >= _version_key(installer.version):
+        pytest.exit(f"--previous-installer {previous.path.name} is not older than {installer.path.name}", returncode=2)
+    return previous
+
+
+@pytest.fixture(scope="session")
 def install_dir(installer, config) -> Path:
     return install_root(config, installer) / f"openssl-{installer.short}"
 
@@ -377,15 +458,21 @@ def clean_machine() -> Iterator[None]:
 
 
 def _uninstall_all_openssl_products() -> None:
-    for product_code, display_name in _find_installed_openssl_products():
-        print(f"clean_machine: removing {display_name} ({product_code})", flush=True)
-        _msiexec(["/x", product_code, "/qn"], check=False)
+    for product in installed_openssl_products():
+        print(f"clean_machine: removing {product.name} ({product.code})", flush=True)
+        _msiexec(["/x", product.code, "/qn"], check=False)
 
 
-def _find_installed_openssl_products() -> list[tuple[str, str]]:
-    """Return [(product_code, display_name), ...] for every installed
-    "OpenSSL Library*" product across the 64-bit and Wow6432Node hives."""
-    results: list[tuple[str, str]] = []
+class InstalledProduct(NamedTuple):
+    code: str  # ProductCode, the Uninstall subkey name
+    name: str  # DisplayName
+    version: str  # DisplayVersion
+
+
+def installed_openssl_products() -> list[InstalledProduct]:
+    """Every installed "OpenSSL Library*" product across the 64-bit and
+    Wow6432Node hives."""
+    results: list[InstalledProduct] = []
     for hive_path in (
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         r"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -411,7 +498,11 @@ def _find_installed_openssl_products() -> list[tuple[str, str]]:
                     except FileNotFoundError:
                         continue
                     if display_name.startswith("OpenSSL Library"):
-                        results.append((subkey_name, display_name))
+                        try:
+                            display_version = winreg.QueryValueEx(subkey, "DisplayVersion")[0]
+                        except FileNotFoundError:
+                            display_version = ""
+                        results.append(InstalledProduct(subkey_name, display_name, display_version))
     return results
 
 
@@ -421,7 +512,7 @@ def openssl_product_installed() -> bool:
     Used as the committed-install signal by the UI-install test: it lets that
     test detect completion by polling registry state rather than the wizard's
     finish dialog, so it doesn't depend on finish-dialog control identifiers."""
-    return bool(_find_installed_openssl_products())
+    return bool(installed_openssl_products())
 
 
 @pytest.fixture
@@ -525,11 +616,11 @@ def uninstall(info: InstallerInfo) -> None:
 
 def repair(info: InstallerInfo) -> None:
     """msiexec /fa by product code — Windows Installer reinstalls from its cache."""
-    products = _find_installed_openssl_products()
+    products = installed_openssl_products()
     if not products:
         raise RuntimeError("no OpenSSL Library product installed to repair")
-    for product_code, _ in products:
-        _msiexec(["/fa", product_code, "/qn"], check=True)
+    for product in products:
+        _msiexec(["/fa", product.code, "/qn"], check=True)
 
 
 def supported_fips_type(info: InstallerInfo) -> str:
@@ -745,6 +836,21 @@ def imported_dlls(binary: Path) -> set[str]:
         pe.close()
 
 
+def file_version(binary: Path) -> str | None:
+    """`binary`'s fixed file version ("4.1.1.0"), or None without a version resource."""
+    import pefile
+
+    pe = pefile.PE(str(binary), fast_load=True)
+    try:
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+        if not getattr(pe, "VS_FIXEDFILEINFO", None):
+            return None
+        fixed = pe.VS_FIXEDFILEINFO[0]
+        return f"{fixed.FileVersionMS >> 16}.{fixed.FileVersionMS & 0xFFFF}.{fixed.FileVersionLS >> 16}.{fixed.FileVersionLS & 0xFFFF}"
+    finally:
+        pe.close()
+
+
 # --- MSI UI-table introspection (FIPS-disable-in-hybrid check) ---------
 #
 # Commit 63b0a77 disables the *validated* FIPS option in the hybrid installers
@@ -784,10 +890,10 @@ def msi_fips_ui_facts(info: InstallerInfo) -> dict[str, str | None]:
     if info.path.suffix.lower() == ".msi":
         selector = ["-MsiPath", str(info.path)]
     else:
-        products = _find_installed_openssl_products()
+        products = installed_openssl_products()
         if not products:
             raise RuntimeError("cannot introspect an .exe installer's MSI before the product is installed")
-        selector = ["-ProductCode", products[0][0]]
+        selector = ["-ProductCode", products[0].code]
     res = subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_MSI_QUERY_SCRIPT), *selector],
         check=True,

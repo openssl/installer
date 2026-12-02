@@ -382,4 +382,8 @@ jobs:
           "path=$($file.FullName)" >> $env:GITHUB_OUTPUT
 
       - name: Run pytest
+        env:
+          # The upgrade test lists openssl/installer releases; unauthenticated
+          # API calls are limited per IP, which hosted runners share.
+          GITHUB_TOKEN: ${{ github.token }}
         run: uv run pytest tests --installer "${{ steps.installer.outputs.path }}" -v

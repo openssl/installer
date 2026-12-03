@@ -1,6 +1,7 @@
 # Lifecycle tests: PATH env, repair, reinstall, upgrade.
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -8,13 +9,16 @@ import winreg
 from pathlib import Path
 
 import pytest
+from conftest import check_fips_provider
 from conftest import check_openssl_version
 from conftest import file_version
+from conftest import fips_enabled_cnf
 from conftest import install
 from conftest import install_root
 from conftest import installed_openssl_products
 from conftest import InstallerInfo
 from conftest import repair
+from conftest import supported_fips_type
 from conftest import uninstall
 
 
@@ -87,6 +91,95 @@ def test_reinstall_over_existing(installer: InstallerInfo, install_dir: Path) ->
     assert exe.exists()
 
 
+_FIPS_LINE = re.compile(r"^\s*(\.include .*fipsmodule\.cnf|fips = fips_sect)\s*$", re.MULTILINE)
+_BACKUP_NAME = re.compile(r"^openssl\.cnf\.\d{8}-\d{6}\.bak$")
+
+
+def _config_backups(install_dir: Path) -> set[Path]:
+    """The openssl.cnf.<yyyyMMdd-HHmmss>.bak files in the config folder."""
+    return set((install_dir / "config").glob("openssl.cnf.*.bak"))
+
+
+def _shipped_config(installer: InstallerInfo, install_dir: Path) -> str:
+    """The openssl.cnf this installer ships, read from a throwaway install."""
+    install(installer)
+    shipped = (install_dir / "config" / "openssl.cnf.dist").read_text(encoding="utf-8")
+    uninstall(installer)
+    return shipped
+
+
+def _leave_config(install_dir: Path, content: str) -> None:
+    """Put the state uninstalling a FIPS install leaves behind: config\\openssl.cnf
+    with `content` and no fipsmodule.cnf. Created directly, so it does not
+    depend on what a particular uninstall does with the file."""
+    config_dir = install_dir / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    cnf = config_dir / "openssl.cnf"
+    cnf.write_text(content, encoding="utf-8")
+    (config_dir / "fipsmodule.cnf").unlink(missing_ok=True)
+    # Last write later than creation: Windows Installer treats the file as
+    # edited and would not replace it.
+    later = time.time() + 120
+    os.utime(cnf, (later, later))
+
+
+@pytest.mark.fips
+@pytest.mark.usefixtures("clean_install")
+@pytest.mark.parametrize("with_fips", [False, True], ids=["without-fips", "with-fips"])
+def test_fresh_install_backs_up_leftover_config(
+    installer: InstallerInfo, install_dir: Path, config: dict, with_fips: bool
+) -> None:
+    """Uninstall keeps config\\openssl.cnf but deletes fipsmodule.cnf, so after
+    uninstalling a FIPS install the leftover openssl.cnf includes a file that is
+    gone (issue #41). Windows Installer keeps an unversioned file that looks
+    edited, and with that leftover openssl.exe fails at startup, so a FIPS
+    install fails in its fipsinstall step. A fresh install must move the
+    leftover to openssl.cnf.<yyyyMMdd-HHmmss>.bak and install its own
+    openssl.cnf."""
+    leftover = fips_enabled_cnf(_shipped_config(installer, install_dir), install_dir)
+    _leave_config(install_dir, leftover)
+    before = _config_backups(install_dir)
+
+    fips_type = supported_fips_type(installer)
+    install(installer, ["INSTALL_FIPS=1", f"INSTALL_FIPS_TYPE={fips_type}"] if with_fips else [])
+
+    config_dir = install_dir / "config"
+    cnf = config_dir / "openssl.cnf"
+    new = sorted(_config_backups(install_dir) - before)
+    assert len(new) == 1, f"expected the leftover {cnf} moved to one new backup, found {[p.name for p in new]}"
+    assert _BACKUP_NAME.match(new[0].name), f"unexpected backup name {new[0].name}"
+    assert new[0].read_text(encoding="utf-8") == leftover, f"{new[0]} is not the leftover openssl.cnf"
+    check_openssl_version(install_dir, installer.version)
+    if with_fips:
+        assert (config_dir / "fipsmodule.cnf").exists(), "fipsinstall did not write fipsmodule.cnf"
+        expected = config["fips"]["validated_versions"] if fips_type == "validated" else installer.version
+        check_fips_provider(install_dir, expected)
+    else:
+        fips_lines = _FIPS_LINE.findall(cnf.read_text(encoding="utf-8"))
+        assert not fips_lines, f"{cnf} enables FIPS after an install without it: {fips_lines}"
+
+
+@pytest.mark.usefixtures("clean_install")
+def test_fresh_install_keeps_earlier_config_backups(installer: InstallerInfo, install_dir: Path) -> None:
+    """Each backup gets its own timestamped name: a second fresh install over a
+    leftover must not overwrite the backup the first one made."""
+    shipped = _shipped_config(installer, install_dir)
+    before = _config_backups(install_dir)
+    contents = []
+    for round_ in ("first", "second"):
+        content = f"# leftover from the {round_} install\n{shipped}"
+        _leave_config(install_dir, content)
+        install(installer)
+        uninstall(installer)
+        contents.append(content)
+        # The backup name has one-second resolution.
+        time.sleep(1)
+
+    new = sorted(_config_backups(install_dir) - before)
+    assert len(new) == 2, f"expected two new backups, found {[p.name for p in new]}"
+    assert [p.read_text(encoding="utf-8") for p in new] == contents, "the backups do not hold the two leftovers in order"
+
+
 def _openssl_binaries(install_dir: Path) -> list[Path]:
     """openssl.exe, libcrypto/libssl and the provider modules, except the
     validated FIPS module, which carries its own version."""
@@ -112,8 +205,11 @@ def test_upgrade_from_previous_version(
     assert [p.version for p in before] == [
         previous_installer.version
     ], f"after installing {previous_installer.path.name}: {before}"
+    backups = _config_backups(install_dir)
 
     install(installer)
+    moved = _config_backups(install_dir) - backups
+    assert not moved, f"the upgrade moved the existing openssl.cnf aside ({[p.name for p in moved]}); it should keep it"
     after = installed_openssl_products()
     assert len(after) == 1, f"expected one product after the upgrade, found {after}"
     assert after[0].version == installer.version, f"installed product is at {after[0].version}"

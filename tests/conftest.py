@@ -726,6 +726,16 @@ def check_legacy_provider(install_dir: Path):
         )
 
 
+def fips_enabled_cnf(content: str, install_dir: Path) -> str:
+    """openssl.cnf content with the FIPS lines uncommented, as the installer's
+    text updates do for a FIPS install: include config\\fipsmodule.cnf, load
+    the fips provider and keep the default provider active."""
+    fips_inc = f".include {install_dir}\\config\\fipsmodule.cnf"
+    content = content.replace("# .include fipsmodule.cnf", fips_inc)
+    content = content.replace("# fips = fips_sect", "fips = fips_sect")
+    return content.replace("# activate = 1", "activate = 1")
+
+
 def check_fips_provider(install_dir: Path, expected_fips_version: str):
     """List the FIPS provider using a temporary openssl.cnf.
 
@@ -735,11 +745,7 @@ def check_fips_provider(install_dir: Path, expected_fips_version: str):
     the installed config in a partially-patched state.
     """
     src_cnf = install_dir / "config" / "openssl.cnf"
-    content = src_cnf.read_text(encoding="utf-8")
-    fips_inc = f".include {install_dir}\\config\\fipsmodule.cnf"
-    content = content.replace("# .include fipsmodule.cnf", fips_inc)
-    content = content.replace("# fips = fips_sect", "fips = fips_sect")
-    content = content.replace("# activate = 1", "activate = 1")
+    content = fips_enabled_cnf(src_cnf.read_text(encoding="utf-8"), install_dir)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".cnf", delete=False, encoding="utf-8") as tf:
         tf.write(content)

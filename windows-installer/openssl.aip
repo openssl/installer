@@ -605,6 +605,7 @@
     <ROW Action="AI_TxtUpdaterRollback" Type="11521" Source="TxtUpdater.dll" Target="OnTxtUpdaterRollback" WithoutSeq="true"/>
     <ROW Action="AI_VerifyPrePrereq" Type="1" Source="Prereq.dll" Target="VerifyPrePrereq"/>
     <ROW Action="AI_VerifyPrereq" Type="1" Source="Prereq.dll" Target="VerifyPrereq"/>
+    <ROW Action="BackupConfig" Type="3074" Source="viewer.exe" Target="/RunAsAdmin /HideWindow &quot;[SystemFolder]cmd.exe&quot; /c for /f %t in ('[SystemFolder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command Get-Date -Format yyyyMMdd-HHmmss') do @if exist &quot;[config_Dir]openssl.cnf&quot; move /y &quot;[config_Dir]openssl.cnf&quot; &quot;[config_Dir]openssl.cnf.%t.bak&quot;" Options="1"/>
     <ROW Action="CopyFileFolder" Type="3073" Source="aicustact.dll" Target="CopyFileFolder" Options="1" AdditionalSeq="AI_DATA_SETTER_1"/>
     <ROW Action="CopyFileFolder_1" Type="3073" Source="aicustact.dll" Target="CopyFileFolder" Options="1" AdditionalSeq="AI_DATA_SETTER_2"/>
     <ROW Action="LaunchFile" Type="3074" Source="viewer.exe" Target="/RunAsAdmin /HideWindow &quot;[APPDIR]\bin\openssl.exe&quot; fipsinstall -module &quot;[osslmodules_Dir]fips.dll&quot; -out &quot;[APPDIR]config\fipsmodule.cnf&quot;" Options="1"/>
@@ -738,6 +739,7 @@
     <ROW Action="AI_RemoveTempFiles" Sequence="6601"/>
     <ROW Action="AI_RemoveAllTempFiles" Sequence="1502"/>
     <ROW Action="AI_DATA_SETTER" Sequence="1501"/>
+    <ROW Action="BackupConfig" Condition="( NOT Installed ) AND ( NOT OLDPRODUCTS )" Sequence="3801"/>
     <ROW Action="LaunchFile" Condition="( NOT Installed ) AND ( INSTALL_FIPS AND INSTALL_APP )" Sequence="6401"/>
     <ROW Action="AI_TxtUpdaterInstall" Sequence="5101"/>
     <ROW Action="CopyFileFolder" Condition="( NOT Installed ) AND ( INSTALL_FIPS AND INSTALL_FIPS_TYPE = &quot;validated&quot; )" Sequence="6403"/>

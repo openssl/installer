@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import winreg
+from collections.abc import Callable
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -64,9 +65,20 @@ def pytest_addoption(parser):
         action="store",
         default=None,
         help=(
-            "Path or URL of an older installer of the same architecture, flavor "
-            "and type for the upgrade test. Defaults to the newest published "
-            "openssl/installer release older than --installer."
+            "Path or URL of an older installer of the same release branch, "
+            "architecture, flavor and type for the upgrade tests. Defaults to "
+            "the newest published openssl/installer release of that branch "
+            "older than --installer."
+        ),
+    )
+    parser.addoption(
+        "--older-branch-installer",
+        action="store",
+        default=None,
+        help=(
+            "Path or URL of an installer of an older release branch, of the same "
+            "architecture, flavor and type, for the side-by-side test. Defaults "
+            "to the newest published openssl/installer release of an older branch."
         ),
     )
 
@@ -390,11 +402,16 @@ def artifact_name(info: InstallerInfo, version: str) -> str:
     return f"OpenSSL-{info.arch}-{flavor}-{version}{info.path.suffix.lower()}"
 
 
-def _previous_release_asset_url(info: InstallerInfo) -> str:
-    """URL of `info`'s counterpart in the newest published release older than
-    `info`: the highest OpenSSL version below it, and of that, the highest
-    installer revision. Skips the test when there is no such release or the
-    release has no matching artifact."""
+def _branch(version: str) -> tuple[int, ...]:
+    """The release branch of a version: 4.1.1 -> (4, 1)."""
+    return _version_key(version)[:2]
+
+
+def _published_asset_url(info: InstallerInfo, wanted: Callable[[str], bool], what: str) -> str:
+    """URL of `info`'s counterpart in the newest published release whose
+    OpenSSL version satisfies `wanted`: the highest such version, and of that,
+    the highest installer revision. Skips the test when there is no such
+    release or the release has no matching artifact."""
     headers = {"Accept": "application/vnd.github+json"}
     # Unauthenticated API calls are limited to 60 an hour per IP, which hosted
     # runners share; CI passes its token.
@@ -404,17 +421,19 @@ def _previous_release_asset_url(info: InstallerInfo) -> str:
         resp = requests.get(INSTALLER_RELEASES_API, params={"per_page": 100}, headers=headers, timeout=60)
         resp.raise_for_status()
     except requests.RequestException as e:
-        pytest.fail(f"cannot list {INSTALLER_RELEASES_API} ({e}); pass --previous-installer or deselect with -m 'not upgrade'")
+        pytest.fail(
+            f"cannot list {INSTALLER_RELEASES_API} ({e}); pass the installer explicitly or deselect with -m 'not upgrade'"
+        )
 
     candidates = []
     for release in resp.json():
         m = _PUBLISH_TAG.match(release["tag_name"])
         if release["draft"] or release["prerelease"] or not m:
             continue
-        if _version_key(m[1]) < _version_key(info.version):
+        if wanted(m[1]):
             candidates.append(((_version_key(m[1]), int(m[2])), m[1], release))
     if not candidates:
-        pytest.skip(f"no published installer release older than {info.version}")
+        pytest.skip(f"no published installer release {what}")
     _, version, release = max(candidates, key=lambda c: c[0])
     name = artifact_name(info, version)
     asset = next((a for a in release["assets"] if a["name"] == name), None)
@@ -424,19 +443,48 @@ def _previous_release_asset_url(info: InstallerInfo) -> str:
     return asset["browser_download_url"]
 
 
+def _check_same_kind(other: InstallerInfo, installer: InstallerInfo, option: str) -> None:
+    if artifact_name(other, installer.version) != installer.path.name:
+        pytest.exit(f"{option} {other.path.name} is not the same kind of installer as {installer.path.name}", returncode=2)
+
+
 @pytest.fixture(scope="session")
 def previous_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
-    """An older installer of the same architecture, flavor and type, for the
-    upgrade test: --previous-installer, or the previous published release."""
-    arg = request.config.getoption("--previous-installer") or _previous_release_asset_url(installer)
+    """An older installer of the same release branch, architecture, flavor and
+    type, which this installer upgrades: --previous-installer, or the newest
+    published release of the branch older than this installer. The first
+    release of a branch has none, so its upgrade tests skip."""
+    branch = _branch(installer.version)
+    arg = request.config.getoption("--previous-installer") or _published_asset_url(
+        installer,
+        lambda v: _branch(v) == branch and _version_key(v) < _version_key(installer.version),
+        f"of {installer.short} older than {installer.version}",
+    )
     previous = _installer_info(_installer_path(arg), tmp_path_factory)
-    if artifact_name(previous, installer.version) != installer.path.name:
+    _check_same_kind(previous, installer, "--previous-installer")
+    if _branch(previous.version) != branch or _version_key(previous.version) >= _version_key(installer.version):
         pytest.exit(
-            f"--previous-installer {previous.path.name} is not the same kind of installer as {installer.path.name}", returncode=2
+            f"--previous-installer {previous.path.name} is not an older {installer.short} release than {installer.path.name}",
+            returncode=2,
         )
-    if _version_key(previous.version) >= _version_key(installer.version):
-        pytest.exit(f"--previous-installer {previous.path.name} is not older than {installer.path.name}", returncode=2)
     return previous
+
+
+@pytest.fixture(scope="session")
+def older_branch_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
+    """An installer of an older release branch, of the same architecture,
+    flavor and type, which installs side by side with this one:
+    --older-branch-installer, or the newest published release of an older
+    branch."""
+    branch = _branch(installer.version)
+    arg = request.config.getoption("--older-branch-installer") or _published_asset_url(
+        installer, lambda v: _branch(v) < branch, f"of a release branch older than {installer.short}"
+    )
+    older = _installer_info(_installer_path(arg), tmp_path_factory)
+    _check_same_kind(older, installer, "--older-branch-installer")
+    if _branch(older.version) >= branch:
+        pytest.exit(f"--older-branch-installer {older.path.name} is not from a branch older than {installer.short}", returncode=2)
+    return older
 
 
 @pytest.fixture(scope="session")
@@ -612,6 +660,14 @@ def _mkstemp_path(prefix: str, suffix: str) -> Path:
 def uninstall(info: InstallerInfo) -> None:
     """Best-effort uninstall via product-code lookup. OK if nothing is installed."""
     _uninstall_all_openssl_products()
+
+
+def uninstall_product(version: str) -> None:
+    """Uninstall the one installed product at `version`, leaving other release
+    branches installed."""
+    codes = [p.code for p in installed_openssl_products() if p.version == version]
+    assert len(codes) == 1, f"expected one installed product at {version}, found {installed_openssl_products()}"
+    _msiexec(["/x", codes[0], "/qn"], check=True)
 
 
 def repair(info: InstallerInfo) -> None:

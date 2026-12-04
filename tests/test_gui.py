@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,8 @@ from conftest import check_files
 from conftest import check_fips_provider
 from conftest import check_openssl_version
 from conftest import check_registry
+from conftest import install
+from conftest import installed_openssl_products
 from conftest import InstallerInfo
 from conftest import openssl_product_installed
 from conftest import uninstall
@@ -80,6 +84,13 @@ def wizard(installer: InstallerInfo):
     (resolved by class; see _wait_for_dialog).
     """
     uninstall(installer)
+    with _launch_wizard(installer) as wiz:
+        yield wiz
+
+
+@contextmanager
+def _launch_wizard(installer: InstallerInfo) -> Iterator[Wizard]:
+    """Start the installer GUI over whatever is installed now; cancel it on exit."""
     if installer.path.suffix.lower() == ".exe":
         proc = subprocess.Popen([str(installer.path)])
         # wait for startup
@@ -430,5 +441,36 @@ def test_ui_install_backs_up_locked_leftover_config(wizard: Wizard, installer: I
         assert str(backup).lower() in text.lower(), f"the final dialog does not name the backup {backup}: {text!r}"
         with suppress(Exception):
             dlg["Finish"].click()
+    finally:
+        uninstall(installer)
+
+
+@pytest.mark.upgrade
+@pytest.mark.skipif(os.getenv("CI") == "true", reason="GUI tests require interactive session")
+def test_ui_upgrade_skips_option_pages(installer: InstallerInfo, previous_installer: InstallerInfo, install_dir: Path) -> None:
+    """An upgrade within a release branch keeps the folder and the choices made
+    when the previous version was installed, so the wizard does not offer them
+    again: after the license it installs right away. Installed without the
+    SDK before, the upgrade must not add it."""
+    uninstall(installer)
+    install(previous_installer, ["INSTALL_SDK=0"])
+    try:
+        with _launch_wizard(installer) as (app, dlg):
+            assert (
+                _current_static(dlg) == "OpenSSL Library License Agreement"
+            ), f"unexpected dialog title: {_current_static(dlg)!r}"
+            dlg = _click_and_advance(dlg, app, button="IAgree")
+            title = _current_static(dlg)
+            assert title not in ("Choose install location", "Options to install"), f"the upgrade wizard offers {title!r} again"
+            _wait_until(
+                lambda: [p.version for p in installed_openssl_products()] == [installer.version],
+                timeout=INSTALL_TIMEOUT,
+                what=f"the upgrade to {installer.version} to finish",
+            )
+            with suppress(Exception):
+                _wait_for_dialog(app)["Finish"].click()
+
+        check_openssl_version(install_dir, installer.version)
+        assert not (install_dir / "include" / "openssl").exists(), "the upgrade installed the SDK, which was not installed before"
     finally:
         uninstall(installer)

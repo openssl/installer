@@ -38,7 +38,7 @@ For HybridCRT flavour to work on older versions than Windows 10, the Universal C
 * **Application**
   * Installs the `openssl.exe` application (and the required DLLs if not installed otherwise).
 * **Adjust PATH**
-  * Prepends the installation directory to the system `PATH` environment variable.
+  * Prepends the `bin`, `include` and `lib` folders to the system `PATH`, `INCLUDE` and `LIB` environment variables.
 * **FIPS provider**
   * Optionally installs the FIPS provider.
     You can choose either the FIPS-validated OpenSSL FIPS provider version or the provider that comes with the current library version.
@@ -94,8 +94,13 @@ Uninstalling keeps `config\openssl.cnf`, and the new installation moves it to a 
 ### Release branches side by side
 
 Different release branches (for example, 4.0 and 4.1) are separate products.
-They install side by side, each into its own `openssl-<major>.<minor>` folder with its own registry key, and uninstalling one does not affect the others.
-When several branches adjust `PATH`, each adds its own `bin` folder, and the most recently installed one comes first.
+They install side by side, each into its own `openssl-<major>.<minor>` folder with its own registry key, and upgrading, repairing or uninstalling one does not affect the others.
+Each branch's `openssl.exe` uses that branch's DLLs, configuration and modules.
+
+When several branches adjust the environment, each adds its own folders to `PATH`, `INCLUDE` and `LIB`, and the most recently installed or upgraded branch comes first.
+All branches of a major version ship DLLs with the same names (for example, `libcrypto-4.dll` in 4.0 and 4.1), so programs that find OpenSSL through `PATH` load the branch that comes first, and builds that use `INCLUDE` and `LIB` get its headers and libraries.
+A program built against a newer branch may fail with the DLLs of an older one.
+To control which branch is used, install the one you want last, or turn off **Adjust PATH** for the others.
 
 ### Uninstall
 

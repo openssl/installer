@@ -96,6 +96,7 @@ Uninstalling keeps `config\openssl.cnf`, and the new installation moves it to a 
 Different release branches (for example, 4.0 and 4.1) are separate products.
 They install side by side, each into its own `openssl-<major>.<minor>` folder with its own registry key, and upgrading, repairing or uninstalling one does not affect the others.
 Each branch's `openssl.exe` uses that branch's DLLs, configuration and modules.
+Keep each branch in its own folder: if you choose another branch's folder, both branches stay installed in it, and uninstalling one breaks the other.
 
 When several branches adjust the environment, each adds its own folders to `PATH`, `INCLUDE` and `LIB`, and the most recently installed or upgraded branch comes first.
 All branches of a major version ship DLLs with the same names (for example, `libcrypto-4.dll` in 4.0 and 4.1), so programs that find OpenSSL through `PATH` load the branch that comes first, and builds that use `INCLUDE` and `LIB` get its headers and libraries.

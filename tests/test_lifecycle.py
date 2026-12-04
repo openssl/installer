@@ -297,18 +297,21 @@ def _check_runs(install_dir: Path) -> None:
 
 @pytest.mark.upgrade
 @pytest.mark.usefixtures("clean_install")
-def test_newer_release_branch_installs_side_by_side(
-    installer: InstallerInfo, newer_branch_installer: InstallerInfo, install_dir: Path, config: dict
+@pytest.mark.parametrize("newer_first", [False, True], ids=["older-branch-first", "newer-branch-first"])
+def test_release_branches_install_side_by_side(
+    installer: InstallerInfo, newer_branch_installer: InstallerInfo, install_dir: Path, config: dict, newer_first: bool
 ) -> None:
-    """Release branches install side by side, so users can keep an LTS branch
-    and try a newer one: installing a newer branch must leave this one's
-    product, folder and binaries alone, and uninstalling the newer branch must
-    not break this one."""
+    """Release branches install side by side, each into its own folder, so
+    users can keep an LTS branch and try a newer one. In either order the
+    second install must leave the first branch's product, folder and binaries
+    alone: it must neither take the other branch over as its previous version
+    nor refuse to install because of it. Uninstalling one must not break the
+    other."""
     newer = newer_branch_installer
     newer_dir = install_root(config, newer) / f"openssl-{newer.short}"
-    install(installer)
+    for info in (newer, installer) if newer_first else (installer, newer):
+        install(info)
 
-    install(newer)
     versions = sorted(p.version for p in installed_openssl_products())
     assert versions == sorted([installer.version, newer.version]), f"expected both branches installed, found {versions}"
     _check_runs(install_dir)

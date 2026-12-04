@@ -25,6 +25,7 @@ from conftest import installed_openssl_products
 from conftest import InstallerInfo
 from conftest import openssl_product_installed
 from conftest import uninstall
+from conftest import UpgradePair
 from pywinauto import Application
 from pywinauto.findwindows import find_windows
 
@@ -447,15 +448,16 @@ def test_ui_install_backs_up_locked_leftover_config(wizard: Wizard, installer: I
 
 @pytest.mark.upgrade
 @pytest.mark.skipif(os.getenv("CI") == "true", reason="GUI tests require interactive session")
-def test_ui_upgrade_skips_option_pages(installer: InstallerInfo, previous_installer: InstallerInfo, install_dir: Path) -> None:
+def test_ui_upgrade_skips_option_pages(installer: InstallerInfo, upgrade_pair: UpgradePair, install_dir: Path) -> None:
     """An upgrade within a release branch keeps the folder and the choices made
-    when the previous version was installed, so the wizard does not offer them
+    when the older version was installed, so the wizard does not offer them
     again: after the license it installs right away. Installed without the
     SDK before, the upgrade must not add it."""
+    old, new = upgrade_pair
     uninstall(installer)
-    install(previous_installer, ["INSTALL_SDK=0"])
+    install(old, ["INSTALL_SDK=0"])
     try:
-        with _launch_wizard(installer) as (app, dlg):
+        with _launch_wizard(new) as (app, dlg):
             assert (
                 _current_static(dlg) == "OpenSSL Library License Agreement"
             ), f"unexpected dialog title: {_current_static(dlg)!r}"
@@ -463,13 +465,14 @@ def test_ui_upgrade_skips_option_pages(installer: InstallerInfo, previous_instal
             title = _current_static(dlg)
             assert title not in ("Choose install location", "Options to install"), f"the upgrade wizard offers {title!r} again"
             _wait_until(
-                lambda: [p.version for p in installed_openssl_products()] == [installer.version],
+                lambda: [p.version for p in installed_openssl_products()] == [new.version],
                 timeout=INSTALL_TIMEOUT,
-                what=f"the upgrade to {installer.version} to finish",
+                what=f"the upgrade to {new.version} to finish",
             )
             with suppress(Exception):
                 _wait_for_dialog(app)["Finish"].click()
 
+        # The new package's binaries are those of the installer under test.
         check_openssl_version(install_dir, installer.version)
         assert not (install_dir / "include" / "openssl").exists(), "the upgrade installed the SDK, which was not installed before"
     finally:

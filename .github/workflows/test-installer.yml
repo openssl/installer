@@ -320,6 +320,43 @@ jobs:
             build-target/Installer64/${{ matrix.crt.package }}.msi
           if-no-files-found: error
 
+      # The upgrade and side-by-side tests need newer installers of this
+      # project. Build them from the same binaries, stamped as the next patch
+      # release of the branch and as the first release of the next branch, so
+      # the tests never depend on what has been published. The action above
+      # put AdvancedInstaller.com on PATH and registered the license.
+      - name: Build upgrade test installers
+        shell: pwsh
+        run: |
+          $major = [int]'${{ steps.openssl_version.outputs.major }}'
+          $minor = [int]'${{ steps.openssl_version.outputs.minor }}'
+          $patch = [int]('${{ steps.openssl_version.outputs.version }}'.Split('.')[2])
+          $build = '${{ matrix.crt.msi_build }}'
+          $commands = @(';aic', 'ResetSig')
+          foreach ($next in @(
+                  @{ Dir = 'patch'; Minor = $minor; Version = "$major.$minor.$($patch + 1)" },
+                  @{ Dir = 'branch'; Minor = $minor + 1; Version = "$major.$($minor + 1).0" }
+              )) {
+              $commands += "SetVersion $($next.Version)"
+              $commands += "SetProperty VERSION_MAJOR=$major"
+              $commands += "SetProperty VERSION_MINOR=$($next.Minor)"
+              $commands += "SetProperty VERSION_REGISTRY=$major.$($next.Minor)-OpenSSLProject"
+              $commands += "SetOutputLocation -buildname $build -path `"$env:GITHUB_WORKSPACE\upgrade-target\$($next.Dir)`""
+              $commands += "Build -buildslist $build"
+          }
+          $commands | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\upgrade.aic"
+          AdvancedInstaller.com /execute "$env:GITHUB_WORKSPACE\windows-installer\openssl.aip" "$env:RUNNER_TEMP\upgrade.aic"
+          if ($LASTEXITCODE -ne 0) { throw "AdvancedInstaller failed with exit code $LASTEXITCODE" }
+
+      - name: Upload upgrade test installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-test-installers-${{ matrix.crt.arch }}-${{ matrix.crt.flavor }}-${{ matrix.openssl-ref }}
+          path: |
+            upgrade-target/patch/${{ matrix.crt.package }}.msi
+            upgrade-target/branch/${{ matrix.crt.package }}.msi
+          if-no-files-found: error
+
   test:
     name: "Test ${{ matrix.package }}.${{ matrix.format }} on ${{ matrix.os }}${{ inputs.pr && format(' ({0})', matrix.openssl-ref) || '' }}"
     needs: [plan, build]
@@ -339,6 +376,14 @@ jobs:
         with:
           pattern: installers-*-${{ matrix.openssl-ref }}
           path: build
+          merge-multiple: true
+
+      - name: Download upgrade test installers
+        if: matrix.format == 'msi'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: upgrade-test-installers-*-${{ matrix.openssl-ref }}
+          path: upgrade
           merge-multiple: true
 
       - name: Install uv
@@ -382,8 +427,16 @@ jobs:
           "path=$($file.FullName)" >> $env:GITHUB_OUTPUT
 
       - name: Run pytest
-        env:
-          # The upgrade test lists openssl/installer releases; unauthenticated
-          # API calls are limited per IP, which hosted runners share.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uv run pytest tests --installer "${{ steps.installer.outputs.path }}" -v
+        shell: pwsh
+        run: |
+          $pytestArgs = @('tests', '--installer', '${{ steps.installer.outputs.path }}', '-v')
+          # The upgrade test installers are MSIs; with the EXE the upgrade tests skip.
+          if ('${{ matrix.format }}' -eq 'msi') {
+              foreach ($kind in 'patch', 'branch') {
+                  $file = Get-ChildItem "upgrade\$kind" -File | Where-Object { $_.Name -like '${{ matrix.package }}.msi' } | Select-Object -First 1
+                  if (-not $file) { throw "No $kind upgrade test installer matching '${{ matrix.package }}.msi' found in upgrade\$kind" }
+                  $pytestArgs += "--newer-$kind-installer", $file.FullName
+              }
+          }
+          uv run pytest @pytestArgs
+          exit $LASTEXITCODE

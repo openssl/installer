@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import winreg
-from collections.abc import Callable
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -61,24 +60,33 @@ def pytest_addoption(parser):
         ),
     )
     parser.addoption(
+        "--newer-patch-installer",
+        action="store",
+        default=None,
+        help=(
+            "Path or URL of a newer installer of the same release branch, "
+            "architecture, flavor and type (CI: the same binaries stamped as the "
+            "next patch release), for the upgrade tests."
+        ),
+    )
+    parser.addoption(
+        "--newer-branch-installer",
+        action="store",
+        default=None,
+        help=(
+            "Path or URL of an installer of a newer release branch, of the same "
+            "architecture, flavor and type (CI: the same binaries stamped as the "
+            "next branch), for the side-by-side test."
+        ),
+    )
+    parser.addoption(
         "--previous-installer",
         action="store",
         default=None,
         help=(
-            "Path or URL of an older installer of the same release branch, "
-            "architecture, flavor and type for the upgrade tests. Defaults to "
-            "the newest published openssl/installer release of that branch "
-            "older than --installer."
-        ),
-    )
-    parser.addoption(
-        "--older-branch-installer",
-        action="store",
-        default=None,
-        help=(
-            "Path or URL of an installer of an older release branch, of the same "
-            "architecture, flavor and type, for the side-by-side test. Defaults "
-            "to the newest published openssl/installer release of an older branch."
+            "Path or URL of an older installer of the same release branch, such as "
+            "the last published release, to upgrade from instead of upgrading to "
+            "--newer-patch-installer."
         ),
     )
 
@@ -386,14 +394,13 @@ def installer(request, tmp_path_factory) -> InstallerInfo:
     return _installer_info(_installer_path(arg), tmp_path_factory)
 
 
-INSTALLER_RELEASES_API = "https://api.github.com/repos/openssl/installer/releases"
-
-# Release tags name what was published: publish/<openssl-version>-<installer revision>.
-_PUBLISH_TAG = re.compile(r"^publish/(\d+\.\d+\.\d+)-(\d+)$")
-
-
 def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(p) for p in version.split("."))
+
+
+def _branch(version: str) -> tuple[int, ...]:
+    """The release branch of a version: 4.1.1 -> (4, 1)."""
+    return _version_key(version)[:2]
 
 
 def artifact_name(info: InstallerInfo, version: str) -> str:
@@ -402,89 +409,73 @@ def artifact_name(info: InstallerInfo, version: str) -> str:
     return f"OpenSSL-{info.arch}-{flavor}-{version}{info.path.suffix.lower()}"
 
 
-def _branch(version: str) -> tuple[int, ...]:
-    """The release branch of a version: 4.1.1 -> (4, 1)."""
-    return _version_key(version)[:2]
-
-
-def _published_asset_url(info: InstallerInfo, wanted: Callable[[str], bool], what: str) -> str:
-    """URL of `info`'s counterpart in the newest published release whose
-    OpenSSL version satisfies `wanted`: the highest such version, and of that,
-    the highest installer revision. Skips the test when there is no such
-    release or the release has no matching artifact."""
-    headers = {"Accept": "application/vnd.github+json"}
-    # Unauthenticated API calls are limited to 60 an hour per IP, which hosted
-    # runners share; CI passes its token.
-    if os.environ.get("GITHUB_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
-    try:
-        resp = requests.get(INSTALLER_RELEASES_API, params={"per_page": 100}, headers=headers, timeout=60)
-        resp.raise_for_status()
-    except requests.RequestException as e:
-        pytest.fail(
-            f"cannot list {INSTALLER_RELEASES_API} ({e}); pass the installer explicitly or deselect with -m 'not upgrade'"
-        )
-
-    candidates = []
-    for release in resp.json():
-        m = _PUBLISH_TAG.match(release["tag_name"])
-        if release["draft"] or release["prerelease"] or not m:
-            continue
-        if wanted(m[1]):
-            candidates.append(((_version_key(m[1]), int(m[2])), m[1], release))
-    if not candidates:
-        pytest.skip(f"no published installer release {what}")
-    _, version, release = max(candidates, key=lambda c: c[0])
-    name = artifact_name(info, version)
-    asset = next((a for a in release["assets"] if a["name"] == name), None)
-    if asset is None:
-        pytest.skip(f"release {release['tag_name']} has no {name}")
-    assert asset is not None  # pytest.skip above raises; this narrows for mypy
-    return asset["browser_download_url"]
-
-
-def _check_same_kind(other: InstallerInfo, installer: InstallerInfo, option: str) -> None:
+def _other_installer(request, installer: InstallerInfo, tmp_path_factory, option: str, fits, relation: str) -> InstallerInfo:
+    """The installer passed with `option`, checked to be the same kind as the
+    installer under test and to satisfy `fits`; skips the test without it."""
+    arg = request.config.getoption(option)
+    if not arg:
+        pytest.skip(f"needs {option}")
+    other = _installer_info(_installer_path(arg), tmp_path_factory)
     if artifact_name(other, installer.version) != installer.path.name:
         pytest.exit(f"{option} {other.path.name} is not the same kind of installer as {installer.path.name}", returncode=2)
+    if not fits(other):
+        pytest.exit(f"{option} {other.path.name} is not {relation} {installer.path.name}", returncode=2)
+    return other
 
 
 @pytest.fixture(scope="session")
-def previous_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
-    """An older installer of the same release branch, architecture, flavor and
-    type, which this installer upgrades: --previous-installer, or the newest
-    published release of the branch older than this installer. The first
-    release of a branch has none, so its upgrade tests skip."""
-    branch = _branch(installer.version)
-    arg = request.config.getoption("--previous-installer") or _published_asset_url(
+def newer_patch_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
+    """A newer version of the installer's release branch. CI builds it from the
+    same binaries, stamped as the next patch release, so the upgrade tests
+    check exactly this project."""
+    return _other_installer(
+        request,
         installer,
-        lambda v: _branch(v) == branch and _version_key(v) < _version_key(installer.version),
-        f"of {installer.short} older than {installer.version}",
+        tmp_path_factory,
+        "--newer-patch-installer",
+        lambda o: _branch(o.version) == _branch(installer.version) and _version_key(o.version) > _version_key(installer.version),
+        "a newer version of the release branch of",
     )
-    previous = _installer_info(_installer_path(arg), tmp_path_factory)
-    _check_same_kind(previous, installer, "--previous-installer")
-    if _branch(previous.version) != branch or _version_key(previous.version) >= _version_key(installer.version):
-        pytest.exit(
-            f"--previous-installer {previous.path.name} is not an older {installer.short} release than {installer.path.name}",
-            returncode=2,
-        )
-    return previous
 
 
 @pytest.fixture(scope="session")
-def older_branch_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
-    """An installer of an older release branch, of the same architecture,
-    flavor and type, which installs side by side with this one:
-    --older-branch-installer, or the newest published release of an older
-    branch."""
-    branch = _branch(installer.version)
-    arg = request.config.getoption("--older-branch-installer") or _published_asset_url(
-        installer, lambda v: _branch(v) < branch, f"of a release branch older than {installer.short}"
+def newer_branch_installer(request, installer: InstallerInfo, tmp_path_factory) -> InstallerInfo:
+    """An installer of a newer release branch. CI builds it from the same
+    binaries, stamped as the first release of the next branch."""
+    return _other_installer(
+        request,
+        installer,
+        tmp_path_factory,
+        "--newer-branch-installer",
+        lambda o: _branch(o.version) > _branch(installer.version),
+        "from a newer release branch than",
     )
-    older = _installer_info(_installer_path(arg), tmp_path_factory)
-    _check_same_kind(older, installer, "--older-branch-installer")
-    if _branch(older.version) >= branch:
-        pytest.exit(f"--older-branch-installer {older.path.name} is not from a branch older than {installer.short}", returncode=2)
-    return older
+
+
+class UpgradePair(NamedTuple):
+    old: InstallerInfo  # installed first
+    new: InstallerInfo  # installed over it; its binaries are at the installer under test's version
+
+
+@pytest.fixture(scope="session")
+def upgrade_pair(request, installer: InstallerInfo, tmp_path_factory) -> UpgradePair:
+    """The two installers of an upgrade within a release branch. By default the
+    installer under test is upgraded to --newer-patch-installer. With
+    --previous-installer (a release users may have installed, such as the
+    last published one), that release is upgraded to the installer under
+    test instead, which checks compatibility with what is in the field."""
+    if request.config.getoption("--previous-installer"):
+        previous = _other_installer(
+            request,
+            installer,
+            tmp_path_factory,
+            "--previous-installer",
+            lambda o: _branch(o.version) == _branch(installer.version)
+            and _version_key(o.version) < _version_key(installer.version),
+            "an older version of the release branch of",
+        )
+        return UpgradePair(previous, installer)
+    return UpgradePair(installer, request.getfixturevalue("newer_patch_installer"))
 
 
 @pytest.fixture(scope="session")

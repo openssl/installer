@@ -23,6 +23,7 @@ from conftest import repair
 from conftest import supported_fips_type
 from conftest import uninstall
 from conftest import uninstall_product
+from conftest import UpgradePair
 
 
 ENV_KEY_PATH = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
@@ -242,57 +243,80 @@ def _openssl_binaries(install_dir: Path) -> list[Path]:
 
 @pytest.mark.upgrade
 @pytest.mark.usefixtures("clean_install")
-def test_upgrade_from_previous_version(installer: InstallerInfo, previous_installer: InstallerInfo, install_dir: Path) -> None:
-    """Install the previous release of the branch, then this installer over it. The Upgrade
-    table must remove the old product: one product is left, at the new
-    version, with every OpenSSL binary replaced."""
-    install(previous_installer)
+def test_upgrade_replaces_product(installer: InstallerInfo, upgrade_pair: UpgradePair, install_dir: Path) -> None:
+    """Install an older version of the release branch, then a newer one over
+    it. The Upgrade table must remove the old product: one product is left, at
+    the new version, with every OpenSSL binary replaced."""
+    old, new = upgrade_pair
+    install(old)
     before = installed_openssl_products()
-    assert [p.version for p in before] == [
-        previous_installer.version
-    ], f"after installing {previous_installer.path.name}: {before}"
+    assert [p.version for p in before] == [old.version], f"after installing {old.path.name}: {before}"
     backups = _config_backups(install_dir)
 
-    install(installer)
+    install(new)
     moved = _config_backups(install_dir) - backups
     assert not moved, f"the upgrade moved the existing openssl.cnf aside ({[p.name for p in moved]}); it should keep it"
     after = installed_openssl_products()
     assert len(after) == 1, f"expected one product after the upgrade, found {after}"
-    assert after[0].version == installer.version, f"installed product is at {after[0].version}"
+    assert after[0].version == new.version, f"installed product is at {after[0].version}"
     assert after[0].code != before[0].code, f"the upgrade kept the old ProductCode {before[0].code}"
 
+    # The new package's binaries are those of the installer under test.
     check_openssl_version(install_dir, installer.version)
     binaries = _openssl_binaries(install_dir)
     assert binaries, f"no OpenSSL binaries under {install_dir}"
     stale = {str(p): file_version(p) for p in binaries if file_version(p) != f"{installer.version}.0"}
     assert not stale, f"binaries not at {installer.version} after the upgrade: {stale}"
 
-    uninstall(installer)
+    uninstall(new)
     assert not installed_openssl_products(), "a product is still registered after uninstall"
 
 
 @pytest.mark.upgrade
 @pytest.mark.usefixtures("clean_install")
-def test_older_release_branch_stays_installed(
-    installer: InstallerInfo, older_branch_installer: InstallerInfo, install_dir: Path, config: dict
+def test_refuses_older_version_of_branch(installer: InstallerInfo, newer_patch_installer: InstallerInfo) -> None:
+    """With a newer version of the release branch installed, the installer must
+    refuse to install instead of registering a second product for the same
+    folder."""
+    install(newer_patch_installer)
+
+    res = install(installer, check=False)
+
+    assert res.returncode != 0, f"{installer.path.name} installed over the newer {newer_patch_installer.version}"
+    versions = [p.version for p in installed_openssl_products()]
+    assert versions == [
+        newer_patch_installer.version
+    ], f"expected only {newer_patch_installer.version} installed, found {versions}"
+
+
+def _check_runs(install_dir: Path) -> None:
+    exe = install_dir / "bin" / "openssl.exe"
+    res = subprocess.run([str(exe), "version"], check=False, capture_output=True, text=True)
+    assert res.returncode == 0, f"{exe} version failed ({res.returncode}): {res.stdout}{res.stderr}"
+
+
+@pytest.mark.upgrade
+@pytest.mark.usefixtures("clean_install")
+def test_newer_release_branch_installs_side_by_side(
+    installer: InstallerInfo, newer_branch_installer: InstallerInfo, install_dir: Path, config: dict
 ) -> None:
     """Release branches install side by side, so users can keep an LTS branch
-    and try a newer one: installing this installer must leave an older
-    branch's product, folder and binaries alone, and uninstalling it again
-    must not break the older branch."""
-    older = older_branch_installer
-    older_dir = install_root(config, older) / f"openssl-{older.short}"
-    install(older)
-
+    and try a newer one: installing a newer branch must leave this one's
+    product, folder and binaries alone, and uninstalling the newer branch must
+    not break this one."""
+    newer = newer_branch_installer
+    newer_dir = install_root(config, newer) / f"openssl-{newer.short}"
     install(installer)
-    versions = sorted(p.version for p in installed_openssl_products())
-    assert versions == sorted([older.version, installer.version]), f"expected both branches installed, found {versions}"
-    check_openssl_version(older_dir, older.version)
-    check_openssl_version(install_dir, installer.version)
 
-    uninstall_product(installer.version)
-    assert [p.version for p in installed_openssl_products()] == [older.version], "uninstalling one branch removed the other"
-    check_openssl_version(older_dir, older.version)
+    install(newer)
+    versions = sorted(p.version for p in installed_openssl_products())
+    assert versions == sorted([installer.version, newer.version]), f"expected both branches installed, found {versions}"
+    _check_runs(install_dir)
+    _check_runs(newer_dir)
+
+    uninstall_product(newer.version)
+    assert [p.version for p in installed_openssl_products()] == [installer.version], "uninstalling one branch removed the other"
+    check_openssl_version(install_dir, installer.version)
 
 
 def _providers(install_dir: Path) -> list[str]:
@@ -307,13 +331,14 @@ def _providers(install_dir: Path) -> list[str]:
 @pytest.mark.fips
 @pytest.mark.usefixtures("clean_install")
 def test_upgrade_keeps_previous_settings(
-    installer: InstallerInfo, previous_installer: InstallerInfo, config: dict, install_dir: Path
+    installer: InstallerInfo, upgrade_pair: UpgradePair, config: dict, install_dir: Path
 ) -> None:
     """An upgrade within a release branch only replaces the binaries. Installed
     without the default folder, SDK and PATH change, with FIPS, and with an
-    edited openssl.cnf, the previous version must leave all of that as it was
+    edited openssl.cnf, the older version must leave all of that as it was
     after a plain silent upgrade (no properties on the command line), and the
     FIPS module must be reconfigured for the new binaries."""
+    old, new = upgrade_pair
     # No spaces: subprocess quotes such an argument as "APPDIR=...", which
     # msiexec does not accept (it wants APPDIR="...") and then waits on its
     # usage dialog.
@@ -321,7 +346,7 @@ def test_upgrade_keeps_previous_settings(
     fips_type = supported_fips_type(installer)
     try:
         install(
-            previous_installer,
+            old,
             [
                 f"APPDIR={custom}\\",
                 "INSTALL_SDK=0",
@@ -333,7 +358,7 @@ def test_upgrade_keeps_previous_settings(
         config_dir = custom / "config"
         cnf = config_dir / "openssl.cnf"
         fipsmodule = config_dir / "fipsmodule.cnf"
-        assert "fips" in _providers(custom), f"{previous_installer.path.name} did not set up FIPS in {cnf}"
+        assert "fips" in _providers(custom), f"{old.path.name} did not set up FIPS in {cnf}"
         edited = cnf.read_text(encoding="utf-8") + "# user edit before the upgrade\n"
         cnf.write_text(edited, encoding="utf-8")
         configured = fipsmodule.stat().st_mtime
@@ -341,12 +366,13 @@ def test_upgrade_keeps_previous_settings(
         # fipsmodule.cnf mtime resolution.
         time.sleep(2)
 
-        install(installer)
+        install(new)
 
         after = installed_openssl_products()
-        assert [p.version for p in after] == [installer.version], f"expected only {installer.version} installed, found {after}"
+        assert [p.version for p in after] == [new.version], f"expected only {new.version} installed, found {after}"
         default_exe = install_dir / "bin" / "openssl.exe"
         assert not default_exe.exists(), f"the upgrade installed into the default {install_dir} instead of {custom}"
+        # The new package's binaries are those of the installer under test.
         check_openssl_version(custom, installer.version)
         assert not (custom / "include" / "openssl").exists(), "the upgrade installed the SDK, which was not installed before"
         assert not _path_contains(_read_system_path(), _bin_dir_entry(custom)), "the upgrade added bin to PATH"
@@ -357,7 +383,7 @@ def test_upgrade_keeps_previous_settings(
         expected = config["fips"]["validated_versions"] if fips_type == "validated" else installer.version
         check_fips_provider(custom, expected)
     finally:
-        uninstall(installer)
+        uninstall(new)
         shutil.rmtree(custom, ignore_errors=True)
 
 

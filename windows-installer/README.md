@@ -51,7 +51,7 @@ For HybridCRT flavour to work on older versions than Windows 10, the Universal C
 
 The installer can be run from the Windows Command Prompt. The command-line arguments for the options above are:
 
-* `INSTALL_APPS` (1)
+* `INSTALL_APP` (1)
 * `INSTALL_SDK` (1)
 * `INSTALL_FIPS` (0)
 * `INSTALL_FIPS_TYPE` — `validated` or `current`
@@ -64,6 +64,52 @@ Example of a command-line installation:
 ```
 msiexec /i OpenSSL-<version>.msi /qn INSTALL_FIPS=1 INSTALL_FIPS_TYPE=current
 ```
+
+## Upgrades, release branches and uninstall
+
+### Upgrading within a release branch
+
+Installing a newer version of the same release branch (for example, 4.1.1 over 4.1.0) is an upgrade: the previous version is removed and the new binaries are installed in its place.
+An upgrade only replaces the binaries. It keeps:
+
+* the installation folder;
+* the options chosen when the previous version was installed: application, development kit, PATH and the FIPS provider with its type.
+  They are read from the installed version, so the wizard shows only the license and then installs.
+  These options and `APPDIR` are ignored on the command line during an upgrade;
+* `config\openssl.cnf` exactly as it is, including your edits.
+
+If the FIPS provider is installed, the upgrade runs `openssl fipsinstall` again and writes a new `config\fipsmodule.cnf` for the new module.
+
+An older version of a release branch cannot be installed over a newer version of the same branch.
+
+### Changing an installation
+
+The installer has no Modify option.
+For an installed version, the wizard (also opened by Modify in Apps & features) offers only Reinstall, which repairs the installed files with the options they were installed with, and Uninstall.
+Running the installer again with different options on the command line does not change an installed version either.
+
+To change the installation folder or the options, including adding or removing the FIPS provider, uninstall and install again.
+Uninstalling keeps `config\openssl.cnf`, and the new installation moves it to a backup (see [Fresh install over a leftover configuration](#fresh-install-over-a-leftover-configuration)), so copy any edits you want to keep from the backup into the new `openssl.cnf`.
+
+### Release branches side by side
+
+Different release branches (for example, 4.0 and 4.1) are separate products.
+They install side by side, each into its own `openssl-<major>.<minor>` folder with its own registry key, and uninstalling one does not affect the others.
+When several branches adjust `PATH`, each adds its own `bin` folder, and the most recently installed one comes first.
+
+### Uninstall
+
+Uninstalling removes the installed files and `config\fipsmodule.cnf`.
+It keeps `config\openssl.cnf`, `config\ct_log_list.cnf` and any `openssl.cnf.*.bak` backups, so your configuration is not lost.
+
+### Fresh install over a leftover configuration
+
+If `config\openssl.cnf` is left in the installation folder by an earlier, uninstalled version, a fresh install moves it to `config\openssl.cnf.<yyyyMMdd-HHmmss>.bak` and installs a new `openssl.cnf`.
+The left-over file may refer to files that are gone, such as `fipsmodule.cnf`.
+The final page of the wizard names the backup; copy any settings you still need into the new `openssl.cnf`.
+
+If another program has the left-over file open, the wizard asks you to close that program and click Retry; a silent install fails without changing anything.
+If the installation fails or is cancelled after the file was moved, the file is moved back.
 
 ## Registry entries
 

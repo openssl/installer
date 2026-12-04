@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import time
 import winreg
@@ -274,6 +275,72 @@ def test_upgrade_from_previous_version(
 
     uninstall(installer)
     assert not installed_openssl_products(), "a product is still registered after uninstall"
+
+
+def _providers(install_dir: Path) -> list[str]:
+    """The providers openssl.exe loads with the installed openssl.cnf."""
+    exe = install_dir / "bin" / "openssl.exe"
+    env = {**os.environ, "OPENSSL_CONF": str(install_dir / "config" / "openssl.cnf")}
+    res = subprocess.run([str(exe), "list", "-providers"], check=True, capture_output=True, text=True, env=env)
+    return re.findall(r"^  (\w+)$", res.stdout, re.MULTILINE)
+
+
+@pytest.mark.upgrade
+@pytest.mark.fips
+@pytest.mark.usefixtures("clean_install")
+def test_upgrade_keeps_previous_settings(
+    installer: InstallerInfo, previous_installer: InstallerInfo, config: dict, install_dir: Path
+) -> None:
+    """An upgrade within a release branch only replaces the binaries. Installed
+    without the default folder, SDK and PATH change, with FIPS, and with an
+    edited openssl.cnf, the previous version must leave all of that as it was
+    after a plain silent upgrade (no properties on the command line), and the
+    FIPS module must be reconfigured for the new binaries."""
+    # No spaces: subprocess quotes such an argument as "APPDIR=...", which
+    # msiexec does not accept (it wants APPDIR="...") and then waits on its
+    # usage dialog.
+    custom = Path(os.environ["SystemDrive"] + "\\") / f"openssl-{installer.short}-custom"
+    fips_type = supported_fips_type(installer)
+    try:
+        install(
+            previous_installer,
+            [
+                f"APPDIR={custom}\\",
+                "INSTALL_SDK=0",
+                "ADJUSTSYSTEMPATHENV=0",
+                "INSTALL_FIPS=1",
+                f"INSTALL_FIPS_TYPE={fips_type}",
+            ],
+        )
+        config_dir = custom / "config"
+        cnf = config_dir / "openssl.cnf"
+        fipsmodule = config_dir / "fipsmodule.cnf"
+        assert "fips" in _providers(custom), f"{previous_installer.path.name} did not set up FIPS in {cnf}"
+        edited = cnf.read_text(encoding="utf-8") + "# user edit before the upgrade\n"
+        cnf.write_text(edited, encoding="utf-8")
+        configured = fipsmodule.stat().st_mtime
+        backups = _config_backups(custom)
+        # fipsmodule.cnf mtime resolution.
+        time.sleep(2)
+
+        install(installer)
+
+        after = installed_openssl_products()
+        assert [p.version for p in after] == [installer.version], f"expected only {installer.version} installed, found {after}"
+        default_exe = install_dir / "bin" / "openssl.exe"
+        assert not default_exe.exists(), f"the upgrade installed into the default {install_dir} instead of {custom}"
+        check_openssl_version(custom, installer.version)
+        assert not (custom / "include" / "openssl").exists(), "the upgrade installed the SDK, which was not installed before"
+        assert not _path_contains(_read_system_path(), _bin_dir_entry(custom)), "the upgrade added bin to PATH"
+        assert cnf.read_text(encoding="utf-8") == edited, f"the upgrade did not keep the edited {cnf}"
+        assert _config_backups(custom) == backups, "the upgrade moved openssl.cnf to a backup"
+        assert fipsmodule.stat().st_mtime > configured, f"the upgrade did not regenerate {fipsmodule}"
+        assert "fips" in _providers(custom), f"FIPS is not active with {cnf} after the upgrade"
+        expected = config["fips"]["validated_versions"] if fips_type == "validated" else installer.version
+        check_fips_provider(custom, expected)
+    finally:
+        uninstall(installer)
+        shutil.rmtree(custom, ignore_errors=True)
 
 
 # Minimum VC++ runtime version the .aip's PreReqSearch enforces. If the

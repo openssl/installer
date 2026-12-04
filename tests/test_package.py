@@ -11,8 +11,10 @@ from conftest import InstallerInfo
 
 # Component table: msidbComponentAttributes64bit
 _COMPONENT_64BIT = 0x100
-# Upgrade table: msidbUpgradeAttributesOnlyDetect
-_UPGRADE_ONLY_DETECT = 0x2
+# Upgrade table attributes
+_UPGRADE_ONLY_DETECT = 0x2  # msidbUpgradeAttributesOnlyDetect
+_UPGRADE_MIN_INCLUSIVE = 0x100  # msidbUpgradeAttributesVersionMinInclusive
+_UPGRADE_MAX_INCLUSIVE = 0x200  # msidbUpgradeAttributesVersionMaxInclusive
 
 # Platform field of the Template summary property per installer architecture.
 # Advanced Installer leaves it empty for 32-bit packages, which Windows
@@ -42,15 +44,36 @@ def test_x86_package_has_no_64bit_components(installer: InstallerInfo, package_f
     assert not offenders, f"x86 package contains 64-bit components: {offenders}"
 
 
-def test_detects_newer_installed_version(installer: InstallerInfo, package_facts: dict) -> None:
-    """The Upgrade table must detect an installed newer version, so an older
-    package cannot silently install over it. Advanced Installer's GUI has
-    dropped this row before without any visible change in the project."""
-    rows = [u for u in package_facts["upgrade"] if u["action_property"] == "AI_NEWERPRODUCTFOUND"]
-    assert rows, f"no AI_NEWERPRODUCTFOUND row in the Upgrade table: {package_facts['upgrade']}"
-    assert any(
-        u["attributes"] & _UPGRADE_ONLY_DETECT and u["version_min"] == installer.version for u in rows
-    ), f"AI_NEWERPRODUCTFOUND must be a detect-only row starting at {installer.version}, got {rows}"
+def test_upgrade_table_stays_within_release_branch(installer: InstallerInfo, package_facts: dict) -> None:
+    """Release branches (4.0, 4.1, ...) install side by side, each into its own
+    folder; only versions of the installer's own branch are related products.
+    An older one is upgraded (OLDPRODUCTS: binaries replaced, folder, choices
+    and openssl.cnf kept); a newer one is detected (AI_NEWERPRODUCTFOUND, see
+    test_refuses_to_install_over_newer_version). Advanced Installer resets these
+    rows unless "Customize Advanced Installer upgrade rules" is on, and its GUI
+    has dropped the newer-version row before without any visible change in the
+    project."""
+    rows = {u["action_property"]: u for u in package_facts["upgrade"]}
+    assert sorted(rows) == ["AI_NEWERPRODUCTFOUND", "OLDPRODUCTS"], f"unexpected Upgrade table: {package_facts['upgrade']}"
+    branch = installer.short
+
+    old = rows["OLDPRODUCTS"]
+    assert (old["version_min"], old["version_max"]) == (
+        f"{branch}.0",
+        installer.version,
+    ), f"OLDPRODUCTS must match {branch}.0 up to {installer.version}, got {old}"
+    assert old["attributes"] & _UPGRADE_MIN_INCLUSIVE, f"OLDPRODUCTS must include {branch}.0, got {old}"
+    assert not old["attributes"] & (
+        _UPGRADE_ONLY_DETECT | _UPGRADE_MAX_INCLUSIVE
+    ), f"OLDPRODUCTS must remove versions before {installer.version}, got {old}"
+
+    newer = rows["AI_NEWERPRODUCTFOUND"]
+    assert (newer["version_min"], newer["version_max"]) == (
+        installer.version,
+        f"{branch}.65535",
+    ), f"AI_NEWERPRODUCTFOUND must match {installer.version} up to {branch}.65535, got {newer}"
+    assert newer["attributes"] & _UPGRADE_ONLY_DETECT, f"AI_NEWERPRODUCTFOUND must only detect, got {newer}"
+    assert newer["attributes"] & _UPGRADE_MAX_INCLUSIVE, f"AI_NEWERPRODUCTFOUND must include {branch}.65535, got {newer}"
 
 
 def test_refuses_to_install_over_newer_version(package_facts: dict) -> None:

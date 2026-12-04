@@ -799,6 +799,7 @@
     <ROW Condition="(VersionNT &lt;&gt; 400)" Description="[ProductName] cannot be installed on [WindowsTypeNT40Display]." DescriptionLocId="AI.LaunchCondition.NoNT40" IsPredefined="true" Builds="DefaultBuild;MsiBuild_1;ExeBuild_1;ExeBuild_x86;ExeBuild_x86_hybrid;MsiBuild_x86_hybrid"/>
     <ROW Condition="(VersionNT &lt;&gt; 500)" Description="[ProductName] cannot be installed on [WindowsTypeNT50Display]." DescriptionLocId="AI.LaunchCondition.NoNT50" IsPredefined="true" Builds="DefaultBuild;MsiBuild_1;ExeBuild_1;ExeBuild_x86;ExeBuild_x86_hybrid;MsiBuild_x86_hybrid"/>
     <ROW Condition="(VersionNT &lt;&gt; 600)" Description="[ProductName] cannot be installed on [WindowsTypeNT60Display]." DescriptionLocId="AI.LaunchCondition.NoNT60" IsPredefined="true" Builds="DefaultBuild;MsiBuild_1;ExeBuild_1;ExeBuild_x86;ExeBuild_x86_hybrid;MsiBuild_x86_hybrid"/>
+    <ROW Condition="NOT AI_NEWERPRODUCTFOUND" Description="A newer version of [ProductName] is already installed."/>
     <ROW Condition="SETUPEXEDIR OR (REMOVE=&quot;ALL&quot;)" Description="This package can only be run from a bootstrapper." DescriptionLocId="AI.LaunchCondition.RequireBootstrapper" IsPredefined="true" Builds="DefaultBuild;ExeBuild_1;ExeBuild_arm64;ExeBuild_x86;ExeBuild_x86_hybrid"/>
     <ROW Condition="VersionNT" Description="[ProductName] cannot be installed on [WindowsType9XDisplay]." DescriptionLocId="AI.LaunchCondition.No9X" IsPredefined="true" Builds="DefaultBuild;MsiBuild_1;ExeBuild_1;ExeBuild_x86;ExeBuild_x86_hybrid;MsiBuild_x86_hybrid"/>
   </COMPONENT>

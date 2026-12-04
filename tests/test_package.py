@@ -53,6 +53,14 @@ def test_detects_newer_installed_version(installer: InstallerInfo, package_facts
     ), f"AI_NEWERPRODUCTFOUND must be a detect-only row starting at {installer.version}, got {rows}"
 
 
+def test_refuses_to_install_over_newer_version(package_facts: dict) -> None:
+    """Detecting a newer installed version (AI_NEWERPRODUCTFOUND) does nothing
+    by itself: without a launch condition on it an older package installs
+    over the newer one, and both stay registered for the same folder."""
+    conditions = [c["condition"] for c in package_facts["launch_conditions"]]
+    assert "NOT AI_NEWERPRODUCTFOUND" in conditions, f"no launch condition stops on AI_NEWERPRODUCTFOUND: {conditions}"
+
+
 def test_sdk_dialog_updates_every_conditioned_feature(package_facts: dict) -> None:
     """The SDK dialog's Next button hands UpdateFeaturesInstallStates the list
     of features whose install level depends on INSTALL_APP / INSTALL_SDK.

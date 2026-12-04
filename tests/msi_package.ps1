@@ -2,8 +2,9 @@
 # Consumed by tests/test_package.py through conftest.msi_package_facts().
 #
 # Reports what a silent install cannot observe: the platform the package
-# declares, the bitness of every component, the upgrade detection rows and the
-# feature list the SDK dialog hands to UpdateFeaturesInstallStates.
+# declares, the bitness of every component, the upgrade detection rows, the
+# launch conditions and the feature list the SDK dialog hands to
+# UpdateFeaturesInstallStates.
 #
 # Driven through reflection (InvokeMember), like msi_query.ps1: that is the
 # reliable way to reach MSI's parameterized properties from PowerShell.
@@ -64,6 +65,12 @@ if (Test-Table $database "Upgrade") {
         ForEach-Object { [ordered]@{ action_property = $_[0]; attributes = [int]$_[1]; version_min = $_[2]; version_max = $_[3] } })
 }
 
+$launchConditions = @()
+if (Test-Table $database "LaunchCondition") {
+    $launchConditions = @(Get-Rows $database "SELECT ``Condition``, ``Description`` FROM ``LaunchCondition``" |
+        ForEach-Object { [ordered]@{ condition = $_[0]; description = $_[1] } })
+}
+
 $features = @(Get-Rows $database "SELECT ``Feature`` FROM ``Feature``" | ForEach-Object { $_[0] })
 
 $conditions = @()
@@ -79,6 +86,7 @@ $sdkFeatureLists = @(Get-Rows $database "SELECT ``Argument`` FROM ``ControlEvent
     template                      = $template
     components                    = $components
     upgrade                       = $upgrade
+    launch_conditions             = $launchConditions
     features                      = $features
     feature_conditions            = $conditions
     sdk_next_custom_action_data   = $sdkFeatureLists

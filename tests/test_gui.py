@@ -389,3 +389,46 @@ def test_full_ui_install(wizard: Wizard, installer: InstallerInfo, install_dir: 
         check_fips_provider(install_dir, expected_fips)
     finally:
         uninstall(installer)
+
+
+@pytest.mark.skipif(os.getenv("CI") == "true", reason="GUI tests require interactive session")
+def test_ui_install_backs_up_locked_leftover_config(wizard: Wizard, installer: InstallerInfo, install_dir: Path) -> None:
+    """A fresh UI install over a config\\openssl.cnf left by an earlier install
+    (issue #41) that another program holds open. The installer must ask to
+    close that program and retry, then move the leftover to
+    openssl.cnf.<yyyyMMdd-HHmmss>.bak and name the backup on the final dialog.
+
+    The leftover is created after the wizard starts: the installer looks for
+    it only once the wizard is done, so it is still a fresh install over a
+    leftover."""
+    app, dlg = wizard
+    config_dir = install_dir / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    cnf = config_dir / "openssl.cnf"
+    cnf.write_text("# leftover from an earlier install\n", encoding="utf-8")
+    before = set(config_dir.glob("openssl.cnf.*.bak"))
+    try:
+        dlg = _click_and_advance(dlg, app, button="IAgree")  # license → path
+        dlg = _click_and_advance(dlg, app)  # path → components
+        dlg = _click_and_advance(dlg, app)  # components → additional options
+        assert _current_static(dlg) == "Options to install"
+
+        # Python opens files without FILE_SHARE_DELETE, so the leftover cannot
+        # be moved while this handle is open.
+        with cnf.open("rb"):
+            dlg.Install.click()
+            popup = _find_popup(app, "Another program is using the old openssl.cnf", timeout=WIZARD_TIMEOUT)
+        popup.Retry.click()
+        _wait_until(openssl_product_installed, timeout=INSTALL_TIMEOUT, what="the UI install to finish")
+
+        new = set(config_dir.glob("openssl.cnf.*.bak")) - before
+        assert len(new) == 1, f"expected the leftover {cnf} moved to one new backup, found {[p.name for p in new]}"
+        backup = new.pop()
+        dlg = _wait_for_dialog(app)
+        note = dlg.child_window(title_re="(?i).*previous configuration file was moved to.*")
+        text = _retry_on_comerror(lambda: note.window_text(), what="final dialog backup note")
+        assert str(backup).lower() in text.lower(), f"the final dialog does not name the backup {backup}: {text!r}"
+        with suppress(Exception):
+            dlg["Finish"].click()
+    finally:
+        uninstall(installer)

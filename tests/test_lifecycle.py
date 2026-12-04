@@ -17,6 +17,7 @@ from conftest import install
 from conftest import install_root
 from conftest import installed_openssl_products
 from conftest import InstallerInfo
+from conftest import openssl_product_installed
 from conftest import repair
 from conftest import supported_fips_type
 from conftest import uninstall
@@ -178,6 +179,51 @@ def test_fresh_install_keeps_earlier_config_backups(installer: InstallerInfo, in
     new = sorted(_config_backups(install_dir) - before)
     assert len(new) == 2, f"expected two new backups, found {[p.name for p in new]}"
     assert [p.read_text(encoding="utf-8") for p in new] == contents, "the backups do not hold the two leftovers in order"
+
+
+@pytest.mark.usefixtures("clean_install")
+def test_fresh_install_stops_on_locked_leftover_config(installer: InstallerInfo, install_dir: Path) -> None:
+    """A leftover openssl.cnf that another program holds open cannot be moved.
+    The installer must stop before changing anything (in a UI install it
+    offers Retry), not install around the leftover."""
+    leftover = "# leftover held open by another program\n"
+    _leave_config(install_dir, leftover)
+    cnf = install_dir / "config" / "openssl.cnf"
+    before = _config_backups(install_dir)
+
+    # Python opens files without FILE_SHARE_DELETE, so the file cannot be
+    # renamed while this handle is open.
+    with cnf.open("rb"):
+        res = install(installer, check=False)
+
+    assert res.returncode != 0, "the install succeeded although the leftover openssl.cnf could not be moved"
+    assert not openssl_product_installed(), "the failed install left the product installed"
+    assert cnf.read_text(encoding="utf-8") == leftover, f"{cnf} changed although the install stopped"
+    assert _config_backups(install_dir) == before, "the install stopped but left a backup"
+
+
+@pytest.mark.usefixtures("clean_install")
+def test_failed_fresh_install_restores_leftover_config(installer: InstallerInfo, install_dir: Path) -> None:
+    """When a fresh install fails after the leftover openssl.cnf was moved to
+    its backup, rollback must move it back, leaving no backup behind."""
+    leftover = "# leftover from an earlier install\n"
+    _leave_config(install_dir, leftover)
+    cnf = install_dir / "config" / "openssl.cnf"
+    before = _config_backups(install_dir)
+
+    # A directory where openssl.exe goes makes InstallFiles fail (error 1301),
+    # which runs after the leftover has been moved.
+    blocker = install_dir / "bin" / "openssl.exe"
+    blocker.mkdir(parents=True)
+    try:
+        res = install(installer, check=False)
+    finally:
+        blocker.rmdir()
+
+    assert res.returncode != 0, f"the install succeeded although {blocker} was a directory"
+    assert not openssl_product_installed(), "the failed install left the product installed"
+    assert cnf.read_text(encoding="utf-8") == leftover, f"rollback did not restore the leftover {cnf}"
+    assert _config_backups(install_dir) == before, "rollback left the backup of the leftover openssl.cnf behind"
 
 
 def _openssl_binaries(install_dir: Path) -> list[Path]:
